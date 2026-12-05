@@ -118,7 +118,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 -->
 </head><body>
 <title>Жемчужный риф</title>
-<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:viewport-fit-sides" content="cover"><style>
+.reef-save-status{position:fixed;z-index:18;right:max(10px,calc((100vw - var(--fw,100vw))/2 + 10px));bottom:calc(15px + 76px * var(--ui,1) + env(safe-area-inset-bottom,0px));padding:8px 10px;border:1px solid #8bcde0;border-radius:12px;font:700 max(12px,calc(14px * var(--ui,1))) Rubik,sans-serif;color:#e6f7ff;background:#0b3e60;cursor:pointer}
+.reef-save-dialog{position:fixed;z-index:2000;inset:0;display:flex;align-items:center;justify-content:center;overflow:auto;padding:18px;background:rgba(3,20,40,.86);font:500 16px Rubik,sans-serif;color:#e6f7ff}
+.reef-save-dialog>div{width:min(100%,390px);max-height:90vh;overflow:auto;padding:20px;border-radius:20px;background:#0b3e60;border:1px solid #8bcde0;box-sizing:border-box}
+.reef-save-dialog h2{margin:0 0 12px;font-size:22px}.reef-save-dialog p{margin:0 0 14px;line-height:1.45}
+.reef-save-dialog button{display:block;width:100%;margin:8px 0;padding:12px;border:0;border-radius:10px;background:#e6f7ff;color:#0b3e60;font:700 15px Rubik,sans-serif;cursor:pointer}
+</style>
 
 
 
@@ -3113,7 +3119,25 @@ const Platform = (() => {
     get playing() { return playing; },
     get paused() { return document.hidden || showingAd; },
     get canReward() { return bridge !== null; },
-    init() { return initialization ??= connect(); },
+    async init() {
+      if (!initialization) initialization = connect();
+      const connected = await initialization;
+      if (!connected) initialization = null;
+      return connected;
+    },
+    get vkRequested() { return vkLaunch; },
+    vkSend(method, params) {
+      if (!bridge) return Promise.reject(new Error('bridge'));
+      return bounded(() => bridge.send(method, params), 8000);
+    },
+    async vkIdentity() {
+      const user = await P.vkSend('VKWebAppGetUserInfo');
+      const app = launch.get('vk_app_id');
+      if (!Number.isSafeInteger(user?.id) || user.id < 1) throw new Error('vk-user');
+      const expected = launch.get('vk_user_id');
+      if (expected && String(user.id) !== expected) throw new Error('vk-user');
+      return {app, id: user.id};
+    },
     gameplayStart() { playing = true; },
     gameplayStop() { playing = false; },
     quiet,
@@ -3143,6 +3167,497 @@ const Platform = (() => {
   };
   return P;
 })();
+
+const ReefVKStore = (() => {
+  const prefix = 'reef1_';
+  const devicePattern = /^[a-f0-9]{16}$/;
+  const headPattern = /^reef1_([a-f0-9]{16})_h$/;
+  const checksumPattern = /^[a-f0-9]{64}$/;
+  const chunkSize = 2304;
+  const maxChunks = 96;
+  const maxProfile = 512 * 1024;
+  const encoder = new TextEncoder();
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const randomDevice = () => hex(crypto.getRandomValues(new Uint8Array(8)));
+
+  function hex(bytes) {
+    return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function hash(raw) {
+    return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(raw))));
+  }
+
+  function profile(raw) {
+    if (typeof raw !== 'string' || raw.length > maxProfile) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!record(parsed) || !Number.isSafeInteger(parsed.level) || parsed.level < 1) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function clockValid(clock) {
+    return record(clock) && Object.entries(clock).every(([id, n]) =>
+      devicePattern.test(id) && Number.isSafeInteger(n) && n > 0);
+  }
+
+  function covers(clock, older) {
+    return Object.entries(older).every(([id, n]) => (clock[id] || 0) >= n);
+  }
+
+  function merge(clocks) {
+    const clock = {};
+    for (const entry of clocks) {
+      for (const [id, n] of Object.entries(entry)) clock[id] = Math.max(clock[id] || 0, n);
+    }
+    return clock;
+  }
+
+  function tips(heads) {
+    return heads.filter(head => !heads.some(other =>
+      covers(other.clock, head.clock) && !covers(head.clock, other.clock)));
+  }
+
+  async function pack(raw) {
+    const bytes = encoder.encode(raw);
+    if (bytes.length > maxProfile) throw new Error('profile-size');
+    let compressed = bytes;
+    let codec = 'plain';
+    if (bytes.length > 48 * 1024 && globalThis.CompressionStream) {
+      compressed = new Uint8Array(await new Response(
+        new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+      codec = 'gzip';
+    }
+    let binary = '';
+    for (let i = 0; i < compressed.length; i += 8192) {
+      binary += String.fromCharCode(...compressed.subarray(i, i + 8192));
+    }
+    const data = btoa(binary);
+    const chunks = [];
+    for (let i = 0; i < data.length; i += chunkSize) chunks.push(data.slice(i, i + chunkSize));
+    if (!chunks.length || chunks.length > maxChunks) throw new Error('profile-size');
+    return { chunks, codec };
+  }
+
+  async function unpack(data, codec) {
+    const bytes = Uint8Array.from(atob(data), ch => ch.charCodeAt(0));
+    if (codec === 'gzip') {
+      const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+      const decoder = new TextDecoder('utf-8', {fatal: true});
+      let raw = '', length = 0;
+      try {
+        while (true) {
+          const {value, done} = await reader.read();
+          if (done) return raw + decoder.decode();
+          length += value.length;
+          if (length > maxProfile) throw new Error('profile-size');
+          raw += decoder.decode(value, {stream: true});
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    }
+    if (bytes.length > maxProfile) throw new Error('profile-size');
+    return new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+  }
+
+  const headKey = device => prefix + device + '_h';
+  const chunkKey = (device, slot, i) => prefix + device + '_' + slot + '_' + i;
+
+  function make(send, device) {
+    if (!devicePattern.test(device)) throw new Error('device');
+    async function values(keys) {
+      const result = new Map();
+      for (let i = 0; i < keys.length; i += 8) {
+        const batch = keys.slice(i, i + 8);
+        const reply = await send('VKWebAppStorageGet', { keys: batch });
+        if (!Array.isArray(reply?.keys)) throw new Error('storage-read');
+        for (const item of reply.keys) {
+          if (batch.includes(item?.key) && typeof item.value === 'string') result.set(item.key, item.value);
+        }
+      }
+      return result;
+    }
+
+    async function set(key, value) {
+      const reply = await send('VKWebAppStorageSet', { key, value });
+      if (reply?.result !== true) throw new Error('storage-write');
+    }
+
+    async function heads() {
+      const keys = new Set();
+      const pageSize = 1000;
+      for (let offset = 0; ; offset += pageSize) {
+        const reply = await send('VKWebAppStorageGetKeys', { count: pageSize, offset });
+        if (!Array.isArray(reply?.keys) || reply.keys.length > pageSize) throw new Error('storage-list');
+        for (const key of reply.keys) {
+          if (typeof key === 'string' && headPattern.test(key)) keys.add(key);
+        }
+        if (reply.keys.length < pageSize) break;
+        if (offset >= 9000) throw new Error('storage-list-limit');
+      }
+      const data = await values([...keys]);
+      return [...keys].map(key => {
+        let entry;
+        try { entry = JSON.parse(data.get(key)); } catch {}
+        const writer = headPattern.exec(key)[1];
+        if (!entry || !clockValid(entry.clock) || !entry.clock[writer] ||
+            !checksumPattern.test(entry.hash) || ![0, 1].includes(entry.slot) ||
+            !Number.isSafeInteger(entry.count) || entry.count < 1 || entry.count > maxChunks ||
+            !['plain', 'gzip'].includes(entry.codec)) throw new Error('storage-head');
+        return {...entry, writer};
+      });
+    }
+
+    async function read(head) {
+      const keys = Array.from({length: head.count}, (_, i) => chunkKey(head.writer, head.slot, i));
+      const data = await values(keys);
+      const chunks = keys.map(key => data.get(key));
+      if (chunks.some(piece => !piece || piece.length > chunkSize)) throw new Error('storage-chunk');
+      const raw = await unpack(chunks.join(''), head.codec);
+      if (!profile(raw) || await hash(raw) !== head.hash) throw new Error('storage-checksum');
+      return raw;
+    }
+
+    async function write(raw, before, parents) {
+      if (!profile(raw)) throw new Error('profile-invalid');
+      const previous = before.find(head => head.writer === device);
+      const slot = previous?.slot === 0 ? 1 : 0;
+      const clock = merge(parents);
+      clock[device] = Math.max(clock[device] || 0, previous?.clock[device] || 0) + 1;
+      const {chunks, codec} = await pack(raw);
+      const entry = {clock, hash: await hash(raw), slot, count: chunks.length, codec};
+      const manifest = JSON.stringify(entry);
+      if (manifest.length > chunkSize) throw new Error('storage-head-size');
+      for (let i = 0; i < chunks.length; i += 3) {
+        await Promise.all(chunks.slice(i, i + 3).map((piece, j) => set(chunkKey(device, slot, i + j), piece)));
+      }
+      if (await read({...entry, writer: device}) !== raw) throw new Error('storage-checksum');
+      await set(headKey(device), manifest);
+      if ((await values([headKey(device)])).get(headKey(device)) !== manifest) throw new Error('storage-verify');
+      return {...entry, writer: device};
+    }
+
+    return {heads, read, write};
+  }
+
+  return {make, profile, hash, randomDevice, tips, covers, maxProfile};
+})();
+
+const ReefCloud = (() => {
+  const legacyKey = 'reef.save.v2';
+  const legacyOwner = legacyKey + '.vk-owner';
+  const envelope = 'pearl-reef-save-v1';
+  let account = '', device = '', store = null, base = null;
+  let timer = null, running = false, queued = false, conflict = false, status = 'saved', badge;
+
+  const tr = (ru, en) => LANG === 'en' ? en : ru;
+  const get = (key) => ReefStorage.getItem(key);
+  const put = (key, value) => ReefStorage.setItem(key, value);
+  const cacheKey = () => account ? legacyKey + '.' + account : legacyKey;
+  const stateKey = () => cacheKey() + '.sync';
+  const backupKey = () => cacheKey() + '.backup';
+  const importKey = () => cacheKey() + '.import';
+  const valid = ReefVKStore.profile;
+
+  function show(title, detail, actions) {
+    return new Promise(resolve => {
+      const frame = document.createElement('section');
+      frame.className = 'reef-save-dialog';
+      frame.setAttribute('role', 'alertdialog');
+      frame.setAttribute('aria-modal', 'true');
+      frame.setAttribute('aria-label', title);
+      const card = document.createElement('div');
+      const heading = document.createElement('h2');
+      const text = document.createElement('p');
+      heading.textContent = title;
+      text.textContent = detail;
+      card.append(heading, text);
+      for (const [name, value] of actions) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = name;
+        button.onclick = () => {
+          frame.remove();
+          resolve(value);
+        };
+        card.append(button);
+      }
+      frame.append(card);
+      document.body.append(frame);
+      card.querySelector('button').focus();
+    });
+  }
+
+  const retry = () => show(tr('Сохранение VK недоступно', 'VK save unavailable'),
+    tr('Проверьте подключение и повторите загрузку профиля.', 'Check your connection and retry loading the profile.'),
+    [[tr('Повторить', 'Retry'), true]]);
+
+  function detail(raw) {
+    const data = valid(raw);
+    if (!data) return tr('новая игра', 'new game');
+    return tr('ур. ', 'Lv. ') + data.level + ' · ' + Number(data.coins || 0).toLocaleString() + tr(' монет', ' coins');
+  }
+
+  function useful(raw) {
+    const data = valid(raw);
+    return Boolean(data && (data.level > 1 || data.coins !== 1000 || data.ep || data.stars ||
+      data.sound === false || data.wins || Object.keys(data.deco || {}).length));
+  }
+
+  function localState() {
+    try { return JSON.parse(get(stateKey())); } catch { return null; }
+  }
+
+  function remember(head) {
+    const next = head ? {clock: head.clock, hash: head.hash} : null;
+    put(stateKey(), JSON.stringify({device, base: next}));
+    base = next;
+  }
+
+  function adopt(raw, head) {
+    const previous = get(cacheKey());
+    if (previous && previous !== raw) put(backupKey(), previous);
+    if (raw) put(cacheKey(), raw);
+    remember(head);
+  }
+
+  async function identify(user) {
+    account = 'vk.' + user.app + '.' + user.id;
+    device = localState()?.device || ReefVKStore.randomDevice();
+    store = ReefVKStore.make(Platform.vkSend, device);
+  }
+
+  async function load() {
+    base = localState()?.base || null;
+    const pending = get(importKey());
+    const local = get(cacheKey());
+    const legacy = !local && !get(legacyOwner) && !get(cacheKey() + '.legacy-reviewed') ? get(legacyKey) : null;
+    const heads = await store.heads();
+    const latest = ReefVKStore.tips(heads);
+    if (!latest.length && base) throw new Error('storage-missing');
+    const choices = await Promise.all(latest.map(async head => ({
+      from: 'vk', raw: await store.read(head), head,
+    })));
+    const first = choices[0];
+    const localHash = valid(local) ? await ReefVKStore.hash(local) : null;
+    const dirty = localHash && localHash !== base?.hash;
+    let selected;
+    if (valid(pending)) {
+      choices.push({from: 'file', raw: pending});
+      if (dirty) choices.push({from: 'local', raw: local});
+      if (choices.length === 1) choices.push({from: 'new', raw: null});
+    } else if (!choices.length && !useful(legacy) && !valid(local)) {
+      adopt(null, null);
+      return;
+    } else if (!choices.length && valid(local)) {
+      selected = {from: 'local', raw: local};
+    } else if (choices.length === 1 && (localHash === first.head.hash ||
+               (!dirty && !useful(legacy)) || (legacy && first.raw === legacy))) {
+      selected = first;
+    } else if (dirty && choices.every(choice => ReefVKStore.covers(base?.clock || {}, choice.head.clock))) {
+      selected = {from: 'local', raw: local};
+    } else if (dirty) {
+      choices.push({from: 'local', raw: local});
+    }
+
+    if (!selected && useful(legacy) && !valid(pending)) {
+      choices.push({from: 'legacy', raw: legacy});
+      if (!first) choices.push({from: 'new', raw: null});
+    }
+    if (!selected) {
+      const labels = {
+        vk: tr('VK', 'VK'), local: tr('Это устройство', 'This device'),
+        legacy: tr('Старое сохранение на этом устройстве', 'Previous save on this device'),
+        file: tr('Из файла', 'From file'), new: tr('Начать заново', 'Start fresh'),
+      };
+      selected = await show(tr('Какой прогресс использовать?', 'Choose your progress'),
+        tr('Выбранное сохранение станет основным для этого аккаунта VK. Старый файл можно сохранить отдельно.',
+           'The selected progress will become active for this VK account. You can keep the old file separately.'),
+        choices.map(choice => [labels[choice.from] + ' · ' + detail(choice.raw), choice]));
+    }
+
+    if ((selected.from !== 'vk' && selected.raw) || latest.length > 1) {
+      const head = await store.write(selected.raw, heads, latest.map(item => item.clock));
+      adopt(selected.raw, head);
+    } else {
+      adopt(selected.raw, selected.head);
+    }
+    if (selected.from === 'legacy') put(legacyOwner, account);
+    else if (legacy) put(cacheKey() + '.legacy-reviewed', '1');
+    if (pending) ReefStorage.removeItem(importKey());
+  }
+
+  function render(value) {
+    status = value;
+    if (!badge) return;
+    badge.textContent = account ? ({
+      saved: tr('VK · сохранено', 'VK · saved'),
+      pending: tr('VK · сохраняем…', 'VK · saving…'),
+      offline: tr('VK · ждём сеть', 'VK · waiting for connection'),
+      conflict: tr('VK · выбрать прогресс', 'VK · choose progress'),
+    })[status] : tr('Сохранение', 'Save');
+  }
+
+  function schedule(ms) {
+    if (timer !== null || running || conflict) return;
+    timer = setTimeout(() => {
+      timer = null;
+      void flush();
+    }, ms);
+  }
+
+  function offer() {
+    if (!store) return;
+    queued = true;
+    if (!conflict) render('pending');
+    schedule(500);
+  }
+
+  async function flush() {
+    if (!queued || running || conflict || !ReefHeroes.writer()) return;
+    running = true;
+    queued = false;
+    try {
+      const raw = get(cacheKey());
+      if (!valid(raw)) throw new Error('profile-invalid');
+      const hash = await ReefVKStore.hash(raw);
+      const heads = await store.heads();
+      const latest = ReefVKStore.tips(heads);
+      if (latest.length === 1 && latest[0].hash === hash) {
+        remember(latest[0]);
+      } else if ((!latest.length && base) || latest.some(head => !ReefVKStore.covers(base?.clock || {}, head.clock))) {
+        if (!latest.length) throw new Error('storage-missing');
+        conflict = true;
+      } else if (hash !== base?.hash) {
+        remember(await store.write(raw, heads, base ? [base.clock] : []));
+      }
+      render(conflict ? 'conflict' : queued ? 'pending' : 'saved');
+    } catch {
+      queued = true;
+      render('offline');
+    } finally {
+      running = false;
+      if (queued) schedule(status === 'offline' ? 12000 : 500);
+    }
+  }
+
+  async function start() {
+    if (!Platform.vkRequested) {
+      await ReefHeroes.acquireProfile();
+      return;
+    }
+    for (;;) {
+      try {
+        if (!await Platform.init()) throw new Error('bridge');
+        I18N.pick(Platform.lang);
+        await identify(await Platform.vkIdentity());
+        break;
+      } catch {
+        await retry();
+      }
+    }
+    await ReefHeroes.acquireProfile();
+    for (;;) {
+      try {
+        await load();
+        break;
+      } catch {
+        const state = localState();
+        if (state?.base && valid(get(cacheKey())) && !get(importKey())) {
+          const offline = await show(tr('Не удалось сверить прогресс с VK', 'Could not check progress with VK'),
+            tr('Можно продолжить из копии на этом устройстве. Игра проверит сохранения при восстановлении связи.',
+               'You can continue from this device. The game will check saves when the connection returns.'),
+            [[tr('Повторить', 'Retry'), false], [tr('Продолжить с устройства', 'Continue on this device'), true]]);
+          if (offline) {
+            offer();
+            break;
+          }
+        } else await retry();
+      }
+    }
+    document.addEventListener('visibilitychange', () => void flush());
+    addEventListener('online', () => void flush());
+  }
+
+  function download() {
+    const current = get(cacheKey());
+    const raw = valid(current) ? current : JSON.stringify(Meta.s);
+    const blob = new Blob([JSON.stringify({format: envelope, save: valid(raw)})], {type: 'application/json'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'Pearl_Reef_Save.json';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function importFile() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.onchange = async () => {
+      if (!input.files[0]) return;
+      try {
+        if (input.files[0].size > ReefVKStore.maxProfile + 128) throw new Error('file-size');
+        const data = JSON.parse(await input.files[0].text());
+        const raw = JSON.stringify(data.save);
+        if (data.format !== envelope || !valid(raw)) throw new Error('file-format');
+        const accept = await show(tr('Импорт сохранения', 'Import save'), detail(raw),
+          [[tr('Сравнить с прогрессом VK', 'Compare with VK progress'), true], [tr('Отмена', 'Cancel'), false]]);
+        if (accept) {
+          put(importKey(), raw);
+          location.reload();
+        }
+      } catch {
+        await show(tr('Импорт не выполнен', 'Import failed'),
+          tr('Выберите файл Pearl_Reef_Save.json, скачанный из игры.', 'Choose Pearl_Reef_Save.json downloaded from the game.'),
+          [[tr('Закрыть', 'Close'), null]]);
+      }
+    };
+    input.click();
+  }
+
+  function mount() {
+    badge = document.createElement('button');
+    badge.type = 'button';
+    badge.className = 'reef-save-status';
+    badge.onclick = async () => {
+      const actions = [
+        [tr('Скачать сохранение', 'Download save'), 'download'],
+        [tr('Закрыть', 'Close'), null],
+      ];
+      if (account) actions.unshift([tr('Импорт из файла', 'Import from file'), 'import']);
+      if (conflict) actions.unshift([tr('Выбрать прогресс', 'Choose progress'), 'reload']);
+      else if (status === 'offline') actions.unshift([tr('Повторить синхронизацию', 'Retry syncing'), 'retry']);
+      const selection = await show(tr('Сохранение игры', 'Game save'),
+        account ? tr('Сохранение привязано к этому аккаунту VK.', 'The save belongs to this VK account.')
+                : tr('Скачайте файл для переноса прогресса в игру внутри VK.', 'Download your progress to import it in the VK app.'),
+        actions);
+      if (selection === 'download') download();
+      if (selection === 'import') importFile();
+      if (selection === 'reload') location.reload();
+      if (selection === 'retry') void flush();
+    };
+    document.body.append(badge);
+    const home = document.getElementById('home');
+    const modal = document.getElementById('modal');
+    const visibility = () => { badge.hidden = home.hidden || !modal.hidden; };
+    const observer = new MutationObserver(visibility);
+    observer.observe(home, {attributes: true, attributeFilter: ['hidden']});
+    observer.observe(modal, {attributes: true, attributeFilter: ['hidden']});
+    visibility();
+    render(status);
+  }
+
+  return {start, mount, offer, cacheKey};
+})();
+
 
 </script>
 <script>
@@ -8743,13 +9258,12 @@ const ReefHeroes = (() => {
   let storageLease = false;
   const writerId = id();
   const LEASE_MS = 17000;
-  const baseKey = 'reef.save.v2';
   function testLevel() {
     if (!REEF_HEROES_DEV) return 0;
     const level = Number(new URLSearchParams(location.search).get('level'));
     return reefTestLevelValid(level) ? level : 0;
   }
-  const profileKey = () => testLevel() ? 'reef.test.save.v2' : baseKey;
+  const profileKey = () => testLevel() ? 'reef.test.save.v2' : ReefCloud.cacheKey();
   const leaseKey = () => profileKey() + '.writer';
 
   function readLease() {
@@ -8885,6 +9399,7 @@ const Meta=(()=>{
       if (check.raw !== raw) return { ok: false };
     }
     baseRaw = raw;
+    ReefCloud.offer();
     return { ok: true };
   }
   function save() {
@@ -8904,7 +9419,7 @@ const Meta=(()=>{
         s = pending.draft;
         baseRaw = pending.raw;
         uncertain = null;
-        offerCloud(baseRaw);
+        ReefCloud.offer();
         if (pending.token === token) return pending.result;
       } else if (snapshot.raw === baseRaw && pending.token === token) {
         if (!writeSnapshot(pending.raw).ok) return { ok: false, reason: 'storage' };
@@ -8938,8 +9453,28 @@ const Meta=(()=>{
   }
   function load(){
     const snapshot=readSnapshot();baseRaw=snapshot.raw??null;
-    let o=null;try{if(baseRaw)o=JSON.parse(baseRaw)}catch(e){}
-    if(o&&typeof o==='object'){s=Object.assign(DEF(),o);s.boost=Object.assign(DEF().boost,o.boost||{});s.seen=o.seen||{};s.fails=o.fails||{};s.deco=o.deco||{};
+    const defaults = DEF();
+    const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const map = value => object(value) ? value : {};
+    const count = (value, fallback, min = 0) => Number.isSafeInteger(value) && value >= min ? value : fallback;
+    const o=ReefVKStore.profile(baseRaw);
+    if(o){
+      s={...defaults,...o};
+      for(const field of ['coins','stars','lives','livesTs','ep','chest','streak','wins','fish','v','econ']) {
+        s[field]=count(o[field], defaults[field]);
+      }
+      if(s.ep>10000)s.ep=0;
+      s.lives=Math.min(s.lives,LIFE_MAX);
+      s.sound=typeof o.sound==='boolean'?o.sound:true;
+      s.boost=Object.assign(DEF().boost,map(o.boost));
+      for(const key of Object.keys(DEF().boost))s.boost[key]=count(s.boost[key],0);
+      s.seen=map(o.seen);s.fails=map(o.fails);
+      s.deco=Object.fromEntries(Object.entries(map(o.deco)).filter(([, val])=>object(val)));
+      s.chestReady=Array.isArray(o.chestReady)?o.chestReady.filter(t=>Number.isInteger(t)&&CHEST[t]):[];
+      s.chestTier=Number.isInteger(o.chestTier)&&CHEST[o.chestTier]?o.chestTier:0;
+      s.freed=Array.isArray(o.freed)?o.freed.filter(item=>typeof item==='string'):[];
+      if(!object(o.quests)||!Array.isArray(o.quests.list)||o.quests.list.length!==3||
+         o.quests.list.some(q=>!object(q)||!object(q.reward)||typeof q.type!=='string'))s.quests=null;
       // migrate the old two-zone reef (area + done) into episodes 1–2
       if(o.area!=null&&o.deco==null){const lag=episodeDef(0).decos.map(d=>d.id);s.deco={};
         if(o.area===0){s.deco[0]={};for(const k in o.done||{})s.deco[0][k]=0;s.ep=0}
@@ -8953,7 +9488,10 @@ const Meta=(()=>{
       if((o.v||0)<5){s.gift={};for(const k in BOOST_AT)if(s.level>BOOST_AT[k])s.gift[k]=1;s.v=5}
       // economy 2 (4x leaner): stockpiles saved under the old rewards are trimmed once
       if((o.econ||0)<2){s.coins=Math.min(s.coins,3000);for(const k in s.boost)s.boost[k]=Math.min(s.boost[k]|0,5);s.econ=2}
-      s.res=s.res&&typeof s.res==='object'?s.res:{};s.gift=s.gift||{};s.album=Object.assign({items:{},sets:{},last:null},s.album||{});
+      s.res=Object.fromEntries(Object.entries(map(s.res)).filter(([, val])=>object(val)));
+      s.gift=map(s.gift);
+      const album=map(s.album);
+      s.album={items:map(album.items),sets:map(album.sets),last:typeof album.last==='string'?album.last:null};
       for(const[a,b]of[['map','watch'],['bracelet','necklace']])if(s.album.items[a]){s.album.items[b]=(s.album.items[b]||0)+s.album.items[a];delete s.album.items[a]}}
     const testLevel=ReefHeroes.testLevel();
     if(testLevel)s.level=testLevel;
@@ -9523,7 +10061,7 @@ const UI=(()=>{
       <button class="btn coral" id="rsYes">Удалить прогресс</button><button class="btn" id="rsNo">Отмена</button>`);
     on(card,'#rsYes',()=>{Meta.reset();setTimeout(()=>location.reload(),300)});on(card,'#rsNo',()=>closeModal())}
   function init(){
-    {let n=0,t=0;$('areaName').parentElement.addEventListener('click',()=>{const now=Date.now();n=now-t<1500?n+1:1;t=now;if(n>=7&&!modalOpen()){n=0;resetAsk()}})}
+    if(!Platform.vkRequested){let n=0,t=0;$('areaName').parentElement.addEventListener('click',()=>{const now=Date.now();n=now-t<1500?n+1:1;t=now;if(n>=7&&!modalOpen()){n=0;resetAsk()}})}
     addReefHeroControls();
     addEventListener('reefheroexperience',event=>setTimeout(()=>heroXpNotice(event.detail),0));
     $('pLives').querySelector('.ic').innerHTML=IC.heart;$('pCoins').querySelector('.ic').innerHTML=IC.coin;$('pStars').querySelector('.ic').innerHTML=IC.star;
@@ -11304,8 +11842,7 @@ const ReefDynamicsView = (() => {
     if(started)return;started=true;
     // pictures start downloading at once, while the portal SDK is still getting ready (board pieces first)
     {const ns=ART.names();ns.filter(n=>/^(piece|sp|ob|bit)_/.test(n)).concat(ns).forEach(n=>ART.get(n))}
-    await ReefHeroes.acquireProfile();
-    if(await Platform.init())I18N.pick(Platform.lang);
+    await ReefCloud.start();
     Meta.load();Sfx.on=Meta.s.sound;
     try{if(typeof PIXI==='undefined')throw new Error('PixiJS not loaded');await GFX.init($('fx'))}catch(e){console.error(e);document.body.insertAdjacentHTML('beforeend','<div style="position:fixed;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:#fff;font:700 18px system-ui;z-index:99">Не удалось включить графику. Обновите страницу или откройте её в другом браузере.</div>');return}
     // the board's own pictures load before the first frame; album finds (tr_*) except the buried chests come a bit later
@@ -11324,7 +11861,7 @@ const ReefDynamicsView = (() => {
     Scene=makeScene();Scene.resize();
     setTimeout(()=>ART.names().forEach(n=>ART.get(n)),3000);   // anything the loading screen gave up on (slow network) keeps coming
     Rd.init();Rd.resize();Game.layout();
-    UI.init();UI.showHome();
+    UI.init();UI.showHome();ReefCloud.mount();
     $('fx').addEventListener('pointerdown',e=>Game.pdown(e));
     addEventListener('pointermove',e=>Game.pmove(e));
     addEventListener('pointerup',e=>Game.pup(e));
