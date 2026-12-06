@@ -10194,19 +10194,6 @@ const UI=(()=>{
   function updateHome(){
     const s=Meta.s;updateLives();
     $('pCoins').querySelector('b').textContent=s.coins;$('pStars').querySelector('b').textContent=s.stars;
-    const ep=Meta.curEp(),st=Meta.s.deco[s.ep]||{},done=ep.decos.filter(d=>st[d.id]!=null).length;
-    $('epNum').textContent=_t('Эпизод {n}',{n:s.ep+1});$('areaName').textContent=ep.name;
-    $('areaBar').style.width=(done/ep.decos.length*100)+'%';$('areaTxt').textContent=_t('Восстановлено {a} из {b}',{a:done,b:ep.decos.length});
-    const place=campaignPlace(s.level);
-    if(place){
-      $('epNum').textContent=routeText('Глава ','Chapter ')+Math.ceil(place.first/100);
-      $('areaName').textContent=routeName(place);
-      if(place.first>100){
-        const passed=Math.max(0,Math.min(100,s.level-place.first));
-        $('areaBar').style.width=passed+'%';
-        $('areaTxt').textContent=routeText('Пройдено ','Completed ')+passed+' / 100';
-      }
-    }
     PearlLagoonIntegration.updateUI();
     const nt=Meta.nextTask(),tb=$('tBtn'),can=!nt||s.stars>=nt.cost,td=tb.querySelector('.dot');tb.classList.toggle('ready',can);td.hidden=!can;td.textContent='!';
     const pb=$('playBtn');pb.className='btn';pb.textContent=_t('Уровень {n}',{n:s.level});
@@ -10248,7 +10235,7 @@ const UI=(()=>{
     if(Meta.giftsIn(s.ep).length&&!s.seen.giftHint){s.seen.giftHint=1;Meta.save();setTimeout(()=>toast('Жильцы принесли подарки — нажмите на пузырёк над домиком!',3000),700);return}
     else if(s.ep>0&&!s.seen.epsHint){s.seen.epsHint=1;Meta.save();setTimeout(()=>toast('Прошлые эпизоды — в разделе «Эпизоды»'),700)}
   }
-  function showGame(L){PearlLagoonIntegration.leaveForLevel(L.n);hideAll();$('game').hidden=false;reefPuzzleSetMode(L);
+  function showGame(L){clearTimeout(bannerT);$('epBanner').hidden=true;PearlLagoonIntegration.leaveForLevel(L.n);hideAll();$('game').hidden=false;reefPuzzleSetMode(L);
     const testBadge=$('reefTestBadge');
     testBadge.hidden=!ReefHeroes.testLevel()||Boolean(L.def.puzzle);
     const layout=L.def.layout;
@@ -10574,10 +10561,10 @@ const UI=(()=>{
     on(card, '#retryWinSave', () => { closeModal(); retry(); });
   }
   function winPopup(L,res){
-    const s=Meta.s;Sfx.win();const nt=Meta.nextTask();
+    const s=Meta.s;Sfx.win();
     const card=modal(`<h2>${_t('Уровень {n} пройден!',{n:L.n})}</h2>${petSay(true)}${campaignMilestone(L.n)}
       ${res.replay?'':`<div class="reward"><div class="r bigstar">${IC.star}+1</div><div class="r">${IC.coin}+${res.coins}</div></div>`}
-      ${nt&&s.stars>=nt.cost?`<p>${_t('Сейчас на рифе:')} <b>${(DECO_NOUN[nt.type]&&!nt.trash?DECO_NOUN[nt.type]:nt.name).toLowerCase()}</b></p>`:nt?`<p class="note">${_t('Ещё {n} ★ — и риф оживёт дальше',{n:nt.cost-s.stars})}</p>`:''}
+      ${victoryProgress(L,res)}
       <div class="prog"><div class="lbl"><span>${res.chest?res.chest.name:CHEST[s.chestTier||0].name}</span><span>${res.chest?CHEST_N:s.chest}/${CHEST_N}</span></div><div class="bar"><i id="chestFill" style="background:${(res.chest?CHEST[res.chest.tier]:CHEST[s.chestTier||0]).col}"></i></div></div>
       ${res.upgraded?`<p class="note gift">${_t('Сундук улучшился: {c}! Награда стала больше.',{c:CHEST[s.chestTier].name.toLowerCase()})}</p>`:''}
       ${res.chest?`<p class="note gift"><b>${_t('{c} готов!',{c:res.chest.name})}</b> ${_t('Откройте его на главном экране.')}</p>`:''}
@@ -10666,11 +10653,12 @@ const UI=(()=>{
     if(busyMeta)return;const s=Meta.s,ep=Meta.curEp(),st=Meta.epState(s.ep);
     if(Meta.epComplete()){episodeDone();return}
     const dirty=Meta.cleanLeft().length>0,nt=Meta.nextTask();
-    const card=modal(`<span class="badge plain">${_t('Эпизод {n}',{n:s.ep+1})}</span><h2>${ep.name}</h2><p>${dirty?_t('Сначала со дна уберётся мусор: каждая уборка освобождает часть поля.'):_t('Дно чистое — теперь оживает риф: в восстановленных домиках поселятся рыбки.')} ${_t('У вас {n}',{n:s.stars})} ${svgAt(IC.star,18)}</p>
+    const status=homeCampaignStatus();
+    const card=modal(`<span class="badge plain">${status.chapter}</span><h2>${status.name}</h2><p id="reefPanelProgress">${status.summary}</p><h3>${routeText('Задания за звёзды','Star tasks')}</h3><p>${dirty?_t('Сначала со дна уберётся мусор: каждая уборка освобождает часть поля.'):_t('Дно чистое — теперь оживает риф: в восстановленных домиках поселятся рыбки.')} ${_t('У вас {n}',{n:s.stars})} ${svgAt(IC.star,18)}</p>
       <div class="list">${[...ep.decos].sort((a,b)=>(st[a.id]!=null)-(st[b.id]!=null)).map(d=>{const done=st[d.id]!=null,S=done?DECO[d.type].styles[st[d.id]]||DECO[d.type].styles[0]:null,m=multi(d.type,ep),locked=!done&&!d.trash&&dirty;
         return`<div class="item ${done?'done':''} ${locked?'locked':''}">${d.trash?`<span class="tic">${svgAt(IC.trash,30)}</span>`:done&&m?`<span class="sw" style="background:${swatchBg(S)}"></span>`:''}<div class="txt">${d.name}${done&&m?`<small>${S.n}</small>`:d.trash&&!done?'<small>поле станет больше</small>':''}</div>
         ${done?`<span class="tick">${IC.check}</span>`:locked?`<span class="lockb">${svgAt(IC.lock,16)} после уборки</span>`:d===nt&&s.stars>=d.cost?`<button class="btn" data-id="${d.id}">${svgAt(IC.star,22)} ${d.cost}</button>`:`<button class="btn ghost" disabled>${svgAt(IC.star,22)} ${d.cost}</button>`}</div>`}).join('')}</div>
-      <p class="note">${_t('Риф оживает сам, как только хватает звёзд. Цвета можно поменять в «Эпизодах».')}</p>`);
+      <p class="note">${routeText('Задания выполняются автоматически, когда хватает звёзд.','Tasks are completed automatically when you have enough stars.')}</p>`);
     card.querySelectorAll('[data-id]').forEach(b=>b.onclick=()=>{Sfx.resume();const d=ep.decos.find(x=>x.id===b.dataset.id);
       if(s.stars<d.cost){Sfx.no();toast(_t('Нужно ещё {n} ★ — пройдите уровни',{n:d.cost-s.stars}));return}
       closeModal();scheduleAuto(150)});
@@ -10684,9 +10672,17 @@ const UI=(()=>{
   function scheduleAuto(ms,then){clearTimeout(autoT);autoT=setTimeout(()=>autoRestore(then),ms)}
   // wait until no card is open (a short settle, so a card that opens right after another one is waited for too)
   function whenClosed(fn){let calm=0;const t=setInterval(()=>{calm=modalOpen()?0:calm+1;if(calm>=2){clearInterval(t);fn()}},150)}
-  function restoreBanner(d){const b=$('epBanner');clearTimeout(bannerT);
-    b.innerHTML=d.trash?`<small>${_t('Мусор убран')}</small><b>${_t('Поле стало больше!')}</b>`:`<small>${_t('Риф оживает')}</small><b>${DECO_NOUN[d.type]||d.name}</b>`;
+  function reefBanner(label,title){const b=$('epBanner');clearTimeout(bannerT);
+    const heading=document.createElement('small'),body=document.createElement('b');
+    heading.textContent=label;body.textContent=title;b.replaceChildren(heading,body);
     b.hidden=false;b.style.animation='none';void b.offsetWidth;b.style.animation='';bannerT=setTimeout(()=>b.hidden=true,2600)}
+  function restoreBanner(d){
+    if(Meta.s.level<=200)return;
+    const status=homeCampaignStatus();
+    const title=d.trash?_t('Мусор убран'):(DECO_NOUN[d.type]||d.name);
+    reefBanner(status.summary,title);
+  }
+  function lagoonRestoration(event,progress){reefBanner(routeText('Восстановлено ','Restored ')+progress+'%',event)}
   function autoRestore(then){
     if(autoOn||busyMeta)return;
     if(Meta.epComplete()){if(autoFree())episodeDone();return}
@@ -10696,9 +10692,7 @@ const UI=(()=>{
     setTimeout(()=>{autoOn=false;busyMeta=false;const r=d.trash?null:Meta.addResident(Meta.s.ep,d.id);Scene.finishRestore(r?resInfo(r):null);sceneKey=sceneState();
       if(Meta.epComplete()){episodeDone();return}
       $('home').hidden=false;updateHome();
-      const s=Meta.s;
-      if(!s.seen.autoHint){s.seen.autoHint=1;Meta.save();toast('Звёзды сами оживляют риф — проходите уровни дальше!',3000)}
-      else if(d.trash&&!Meta.cleanLeft().length)setTimeout(()=>toast('Дно чистое! Пора оживлять риф — в восстановленных домиках поселятся рыбки',3200),200);
+
       const next=()=>{if(autoCan())scheduleAuto(450,then);else if(then&&autoFree())then()};
       // a new resident swims in, then its card introduces it; the next task waits until the card is closed
       if(r)setTimeout(()=>{if(!autoFree())return;residentCard(r,true);whenClosed(next)},2300);
@@ -10734,19 +10728,17 @@ const UI=(()=>{
   function petSay(win){const p=Meta.pet();if(!p)return'';const L=win?PET_WIN:PET_LOSE;
     return`<div class="petsay ${win?'win':'lose'}"><img alt="" src="${resImg(p)}"><div><small>${p.n}</small><span>${L[Math.floor(Math.random()*L.length)]}</span></div></div>`}
   function episodeDone(){
-    if(busyMeta)return;busyMeta=true;const s=Meta.s,ep=Meta.curEp(),nx=episodeDef(s.ep+1);
+    if(busyMeta)return;busyMeta=true;
     hideAll();Sfx.chest();
     Scene.flyover(2800,()=>{
       const reward=Meta.epReward();
-      const card=modal(`<span class="badge good">${_t('Эпизод {n} пройден',{n:s.ep+1})}</span><h2>${_t('{e}: риф ожил!',{e:ep.name})}</h2>
+      const status=homeCampaignStatus();
+      const card=modal(`<span class="badge good">${status.chapter}</span><h2>${routeText('Все задания рифа выполнены','All reef tasks complete')}</h2><p id="reefRewardProgress">${status.name} · ${status.summary}</p>
         <div class="reward"><div class="r">${IC.coin}+${reward.coins}</div>${reward.boost&&Meta.boostOpen(reward.boost)?`<div class="r">${boostImg(reward.boost,48)}+1</div>`:""}</div>
-        <p>${_t('Впереди —')} <b>${nx.name}</b>. ${_t('Сюда можно вернуться в «Эпизодах»: навестить жильцов, забрать их подарки и поменять цвета рифа.')}</p>
-        <button class="btn" id="goEp">Плыть дальше</button>`,{close:false});
-      on(card,'#goEp',()=>{closeModal();Meta.nextEpisode();fade(()=>{busyMeta=false;syncScene(true);showHome(true);epBanner();scheduleAuto(3000)})});
+        <button class="btn" id="goEp">${routeText('Продолжить','Continue')}</button>`,{close:false});
+      on(card,'#goEp',()=>{closeModal();Meta.nextEpisode();fade(()=>{busyMeta=false;syncScene(true);showHome(true);scheduleAuto(3000)})});
     });
   }
-  function epBanner(){const s=Meta.s,b=$('epBanner');b.innerHTML=`<small>${_t('Эпизод {n}',{n:s.ep+1})}</small><b>${Meta.curEp().name}</b>`;b.hidden=false;b.style.animation='none';void b.offsetWidth;b.style.animation='';
-    setTimeout(()=>{b.hidden=true;if(!s.seen.epsHint&&!$('home').hidden){s.seen.epsHint=1;Meta.save();toast('Прошлые эпизоды — в разделе «Эпизоды»',2600)}},2600)}
   // ---------- style picker (bottom bar, scene stays visible) ----------
   function styleBar(e,id,after,fresh){
     const d=episodeDef(e).decos.find(x=>x.id===id),styles=DECO[d.type].styles;let cur=Meta.epState(e)[id]|0;
@@ -10784,6 +10776,37 @@ const UI=(()=>{
   const routeName = place => routeText(place.ru, place.en);
   const endlessName = () => routeText('Бесконечный океан', 'Endless Ocean');
   const campaignPlace = level => campaignPlaces[Math.floor((level - 1) / 100)];
+  const chapterLabel=place=>routeText('Глава ','Chapter ')+Math.ceil(place.first/100);
+  const levelsCleared=(place,opened)=>Math.max(0,Math.min(100,opened-place.first));
+  function campaignStatus(place,opened){
+    if(!place)return {chapter:'',name:endlessName(),progress:null,summary:routeText('Уровень ','Level ')+opened};
+    const lagoon=place.id==='lagoon';
+    const progress=lagoon?PearlLagoonIntegration.progress(opened):levelsCleared(place,opened);
+    const summary=lagoon?routeText('Восстановлено ','Restored ')+progress+'%'
+      :routeText('Пройдено '+progress+' из 100 уровней',progress+' of 100 levels completed');
+    return {chapter:chapterLabel(place),name:routeName(place),progress,summary};
+  }
+  function homeCampaignStatus(){
+    const opened=Meta.s.level;
+    const board=Game.L;
+    const place=campaignPlace(board?.n??(PearlLagoonIntegration.finishingDay()?100:opened));
+    return campaignStatus(place,opened);
+  }
+  function updateCampaignProgress(){
+    const status=homeCampaignStatus(),bar=$('areaBar');
+    $('epNum').textContent=status.chapter;
+    $('epNum').hidden=!status.chapter;
+    $('areaName').textContent=status.name;
+    bar.parentElement.hidden=status.progress===null;
+    bar.style.width=(status.progress??0)+'%';
+    $('areaTxt').textContent=status.summary;
+  }
+  function victoryProgress(L,res){
+    if(res.replay)return '';
+    const status=campaignStatus(campaignPlace(L.n),Meta.s.level);
+    const event=PearlLagoonIntegration.eventTitle(L.n);
+    return '<p id="reefVictoryProgress">'+(event?'<b>'+event+'</b><br>':'')+status.summary+'</p>';
+  }
 
   function campaignBackground(level) {
     const place = campaignPlace(level);
@@ -10807,7 +10830,7 @@ const UI=(()=>{
     const rows = campaignPlaces.map(place => {
       const current = place.first <= level && level <= place.last;
       const done = level > place.last;
-      const count = Math.max(0, Math.min(100, level - place.first));
+      const count = levelsCleared(place,level);
       const status = current ? routeText('Сейчас', 'Current')
         : done ? routeText('Пройдено', 'Completed') : routeText('Закрыто', 'Locked');
       return `<li class="route-place${current ? ' current' : ''}" data-place="${place.id}" data-state="${current ? 'current' : done ? 'done' : 'locked'}"${current ? ' aria-current="step"' : ''}>
@@ -10969,7 +10992,7 @@ const UI=(()=>{
     on(card,'#bBtn',()=>{if(!Meta.buyBoost(k)){toast('Не хватает монет');Sfx.no();return}Sfx.coin();closeModal();updateTray();after&&after()});
   }
   const adStub=cb=>Platform.rewarded(cb,m=>toast(m));
-  return{init,updateHome,showHome,showGame,lagoonHome:()=>busyMeta||!$('home').hidden||!$('pearlLagoonVisit').hidden,lagoonVisit:()=>!$('pearlLagoonVisit').hidden,reefPuzzleResult,fade,buildGoals,updateGoal,updateHUD,goalPoint,movesPoint,updateTray,setClaw,tip,toast,modal,closeModal,modalOpen,winSaveFailed,
+  return{init,updateHome,updateCampaignProgress,lagoonRestoration,showHome,showGame,lagoonHome:()=>busyMeta||!$('home').hidden||!$('pearlLagoonVisit').hidden,lagoonVisit:()=>!$('pearlLagoonVisit').hidden,reefPuzzleResult,fade,buildGoals,updateGoal,updateHUD,goalPoint,movesPoint,updateTray,setClaw,tip,toast,modal,closeModal,modalOpen,winSaveFailed,
     levelStart,startTestLevel,workshopIcon,dynamicGoal,winPopup,failPopup,lostPopup,heroesSheet,heroXpNotice,pausePopup,buyBooster,adStub,goalImg,resetIcons,openEpisodes,syncScene,reefHit,albumSheet,residentCard,get viewE(){return viewE}};
 })();
 
@@ -11976,7 +11999,7 @@ const images=new Map();
 const objects=Object.entries(manifest.objects).sort((a,b)=>a[1].depth-b[1].depth);
 const restoration=new RestorationManager(manifest);
 let completed=0, sprite=null, loading=false, failed=false, started=false, visible=false;
-let pending=null, finalVisit=false, lastTs=0, lastDisplay=-1, lastLight=-1, lastMotion=null;
+let pending=null, lastTs=0, lastDisplay=-1, lastLight=-1, lastMotion=null;
 let previousWidth=0, previousHeight=0;
 const handheld=matchMedia('(pointer:coarse)').matches;
 const reducedPreference=matchMedia('(prefers-reduced-motion: reduce)');
@@ -12004,12 +12027,38 @@ function eligible(){
   return UI.lagoonHome()&&Meta.s.level>=1&&Meta.s.level<=200;
 }
 
+const eventTitles={
+  clear_left_sand:['Первый участок дна очищен','The first part of the seabed is clear'],
+  coral_sprouts:['Первые коралловые ростки','The first coral sprouts'],
+  first_grass:['Появились морские растения','Seagrass begins to grow'],
+  restore_shell:['Жемчужная раковина раскрылась','The pearl shell opens'],
+  revive_left:['Оживает левый риф','The left reef comes to life'],
+  awaken_anemone:['Появились актинии','Sea anemones appear'],
+  first_school:['Приплыла первая стайка рыб','The first school of fish arrives'],
+  clear_right:['Правый участок дна очищен','The right seabed is clear'],
+  grow_right:['Подросли правые кораллы','The corals on the right grow'],
+  revive_garden:['Оживает коралловый сад','The coral garden comes to life'],
+  add_starfish:['Появилась морская звезда','A sea star appears'],
+  grow_center:['Растёт центральный коралл','The central coral grows'],
+  grow_seagrass:['Разрослись морские растения','Seagrass spreads across the reef'],
+  add_jellyfish:['Появились медузы','Jellyfish appear'],
+  bloom_left:['Расцвели левые кораллы','The corals on the left bloom'],
+  bloom_right:['Расцвели правые кораллы','The corals on the right bloom'],
+  add_rare_fish:['Приплыли редкие рыбы','Rare fish arrive'],
+  revive_far_reef:['Ожил дальний риф','The distant reef comes to life'],
+  open_center:['Раскрылся центральный коралл','The central coral opens'],
+  finish_lagoon:['Лагуна полностью восстановлена','The lagoon is fully restored']
+};
+function eventTitle(n){
+  const event=manifest.events.find(item=>item.level===n);
+  return eventTitles[event?.id]?.[LANG==='en'?1:0]??'';
+}
 function recordWin(n){
   if(n<1||n>100||Meta.s.level!==n+1||ReefHeroes.testLevel())return;
-  if(n===100)finalVisit=true;
   if(manifest.events.some(event=>event.level===n))pending=n;
 }
-function leaveForLevel(n){if(n>100)finalVisit=false}
+function leaveForLevel(n){if(n>100)pending=null;if(animation.transition)stopTransition()}
+function finishingDay(){return Meta.s.level===101&&(pending===100||animation.transition?.event.level===100)}
 
 function updateUI(){
   const button=document.getElementById('pearlLagoonNight');
@@ -12025,12 +12074,7 @@ function updateUI(){
   const visitNight=document.getElementById('pearlLagoonVisitNight');
   visitNight.textContent=button.textContent;
   visitNight.setAttribute('aria-pressed',String(controls.night.checked));
-  if(!active||Game.L||UI.lagoonVisit()||Meta.s.level>100)return;
-  const progress=restoration.scene(completedLevels(Meta.s.level)).progress;
-  document.getElementById('areaName').textContent=LANG==='en'?'Pearl Lagoon':'Жемчужная лагуна';
-  document.getElementById('epNum').textContent=LANG==='en'?'Chapter 1':'Глава 1';
-  document.getElementById('areaBar').style.width=progress+'%';
-  document.getElementById('areaTxt').textContent=(LANG==='en'?'Restored ':'Восстановлено ')+progress+'%';
+  if(!Game.L&&!UI.lagoonVisit())UI.updateCampaignProgress();
 }
 
 let boardMode=false;
@@ -12072,7 +12116,7 @@ function renderHostFrame(ts){
   const current=game?.n??Meta.s.level;
   const visitor=UI.lagoonVisit();
   const target=(visitor||current>100)?100:completedLevels(current);
-  const requestedLight=Number(visitor?controls.night.checked:current>100);
+  const requestedLight=Number(visitor?controls.night.checked:current>100&&!finishingDay());
   controls.quality.value=handheld?'lite':'full';
   const motion=window.ReefVisualSettings.lessMotion||reducedPreference.matches;
   controls.motion.checked=motion;
@@ -12093,7 +12137,12 @@ function renderHostFrame(ts){
     level.value=target;
     stopTransition();
     updateScene();
-    if(!game&&pending===target&&lastDisplay===target-1){animateVictory(target-1,target);pending=null}
+    if(!game&&!visitor&&pending===target){
+      if(lastDisplay===target-1)animateVictory(target-1,target);
+      const title=eventTitle(target);
+      if(title)UI.lagoonRestoration(title,restoration.scene(target).progress);
+      pending=null;
+    }
     else if(!game&&pending!==null&&pending<target)pending=null;
     lastDisplay=target;
     updateUI();
@@ -12758,7 +12807,8 @@ function drawReferenceMotion(t,night,state,full){
   suspendedFlow(t,night,full);
 }
 
-return {bind,frame,recordWin,leaveForLevel,updateUI,completedLevels,thumbnail:n=>sources[n?'night-alive.png':'base.png'],
+return {bind,frame,recordWin,leaveForLevel,updateUI,completedLevels,finishingDay,eventTitle,
+  progress:opened=>restoration.scene(completedLevels(opened)).progress,thumbnail:n=>sources[n?'night-alive.png':'base.png'],
   get visible(){return visible},get ready(){return started}};
 
 })();
