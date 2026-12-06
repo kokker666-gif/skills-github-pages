@@ -10228,8 +10228,8 @@ const UI=(()=>{
   function sceneOpts(e){const p=Meta.pet();return{res:Meta.residents(e).map(resInfo),pet:p?resInfo(p):null,gifts:Meta.giftsIn(e)}}
   const shownE=()=>!$('view').hidden&&viewE!=null?viewE:Meta.s.ep;
   function refreshResidents(){const e=shownE(),p=Meta.pet();Scene.setResidents(Meta.residents(e).map(resInfo),p?resInfo(p):null,Meta.giftsIn(e))}
-  function syncScene(force,legacy=false){
-    const s=Meta.s,place=!legacy&&s.level>200?campaignPlace(s.level):null;
+  function syncScene(force){
+    const s=Meta.s,place=s.level>200?campaignPlace(s.level):null;
     const key=sceneState()+(place?'|home:'+place.id:'');
     if(force||key!==sceneKey){
       sceneKey=key;
@@ -10692,10 +10692,10 @@ const UI=(()=>{
     if(Meta.epComplete()){if(autoFree())episodeDone();return}
     if(!autoCan()||!autoFree()){if(then&&autoFree())then();return}
     const d=Meta.nextTask();if(!Meta.doTask(d.id,0)){then&&then();return}
-    autoOn=true;busyMeta=true;hideAll();if(Meta.s.level>200)syncScene(true,true);Scene.unlock(d.id,0);if(d.trash){Sfx.tide&&Sfx.tide();Sfx.coin()}else Sfx.grow();restoreBanner(d);
+    autoOn=true;busyMeta=true;hideAll();Scene.unlock(d.id,0);if(d.trash){Sfx.tide&&Sfx.tide();Sfx.coin()}else Sfx.grow();restoreBanner(d);
     setTimeout(()=>{autoOn=false;busyMeta=false;const r=d.trash?null:Meta.addResident(Meta.s.ep,d.id);Scene.finishRestore(r?resInfo(r):null);sceneKey=sceneState();
       if(Meta.epComplete()){episodeDone();return}
-      $('home').hidden=false;if(Meta.s.level>200)syncScene(true);updateHome();
+      $('home').hidden=false;updateHome();
       const s=Meta.s;
       if(!s.seen.autoHint){s.seen.autoHint=1;Meta.save();toast('Звёзды сами оживляют риф — проходите уровни дальше!',3000)}
       else if(d.trash&&!Meta.cleanLeft().length)setTimeout(()=>toast('Дно чистое! Пора оживлять риф — в восстановленных домиках поселятся рыбки',3200),200);
@@ -10742,7 +10742,7 @@ const UI=(()=>{
         <div class="reward"><div class="r">${IC.coin}+${reward.coins}</div>${reward.boost&&Meta.boostOpen(reward.boost)?`<div class="r">${boostImg(reward.boost,48)}+1</div>`:""}</div>
         <p>${_t('Впереди —')} <b>${nx.name}</b>. ${_t('Сюда можно вернуться в «Эпизодах»: навестить жильцов, забрать их подарки и поменять цвета рифа.')}</p>
         <button class="btn" id="goEp">Плыть дальше</button>`,{close:false});
-      on(card,'#goEp',()=>{closeModal();Meta.nextEpisode();busyMeta=false;fade(()=>{syncScene(true);showHome(true);epBanner();scheduleAuto(3000)})});
+      on(card,'#goEp',()=>{closeModal();Meta.nextEpisode();fade(()=>{busyMeta=false;syncScene(true);showHome(true);epBanner();scheduleAuto(3000)})});
     });
   }
   function epBanner(){const s=Meta.s,b=$('epBanner');b.innerHTML=`<small>${_t('Эпизод {n}',{n:s.ep+1})}</small><b>${Meta.curEp().name}</b>`;b.hidden=false;b.style.animation='none';void b.offsetWidth;b.style.animation='';
@@ -10969,7 +10969,7 @@ const UI=(()=>{
     on(card,'#bBtn',()=>{if(!Meta.buyBoost(k)){toast('Не хватает монет');Sfx.no();return}Sfx.coin();closeModal();updateTray();after&&after()});
   }
   const adStub=cb=>Platform.rewarded(cb,m=>toast(m));
-  return{init,updateHome,showHome,showGame,lagoonHome:()=>!$('home').hidden||!$('pearlLagoonVisit').hidden,lagoonVisit:()=>!$('pearlLagoonVisit').hidden,lagoonLegacyTaskDue:()=>autoCan()&&autoFree(),reefPuzzleResult,fade,buildGoals,updateGoal,updateHUD,goalPoint,movesPoint,updateTray,setClaw,tip,toast,modal,closeModal,modalOpen,winSaveFailed,
+  return{init,updateHome,showHome,showGame,lagoonHome:()=>busyMeta||!$('home').hidden||!$('pearlLagoonVisit').hidden,lagoonVisit:()=>!$('pearlLagoonVisit').hidden,reefPuzzleResult,fade,buildGoals,updateGoal,updateHUD,goalPoint,movesPoint,updateTray,setClaw,tip,toast,modal,closeModal,modalOpen,winSaveFailed,
     levelStart,startTestLevel,workshopIcon,dynamicGoal,winPopup,failPopup,lostPopup,heroesSheet,heroXpNotice,pausePopup,buyBooster,adStub,goalImg,resetIcons,openEpisodes,syncScene,reefHit,albumSheet,residentCard,get viewE(){return viewE}};
 })();
 
@@ -12071,8 +12071,7 @@ function renderHostFrame(ts){
   const game=Game.L;
   const current=game?.n??Meta.s.level;
   const visitor=UI.lagoonVisit();
-  const progress=(visitor||current>100)?100:completedLevels(current);
-  const target=!game&&pending===progress&&lastDisplay===progress-1&&UI.lagoonLegacyTaskDue()?lastDisplay:progress;
+  const target=(visitor||current>100)?100:completedLevels(current);
   const requestedLight=Number(visitor?controls.night.checked:current>100);
   controls.quality.value=handheld?'lite':'full';
   const motion=window.ReefVisualSettings.lessMotion||reducedPreference.matches;
